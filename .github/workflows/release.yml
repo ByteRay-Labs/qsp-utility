@@ -1,0 +1,53 @@
+name: Build & Release
+
+on:
+  release:
+    types: [created]
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: falcon-scanner
+            asset_name: falcon-scanner-linux
+          - os: macos-latest
+            artifact_name: falcon-scanner
+            asset_name: falcon-scanner-macos
+          - os: windows-latest
+            artifact_name: falcon-scanner.exe
+            asset_name: falcon-scanner-windows.exe
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r build-requirements.txt
+
+      - name: Build binary
+        run: pyinstaller scanner.spec --clean
+
+      - name: Rename binary (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: mv dist/falcon-scanner dist/${{ matrix.asset_name }}
+
+      - name: Rename binary (Windows)
+        if: runner.os == 'Windows'
+        run: Rename-Item dist\falcon-scanner.exe ${{ matrix.asset_name }}
+        shell: pwsh
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/${{ matrix.asset_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
