@@ -15,9 +15,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            artifact_name: falcon-scanner
-            asset_name: falcon-scanner-linux
           - os: macos-latest
             artifact_name: falcon-scanner
             asset_name: falcon-scanner-macos
@@ -40,7 +37,7 @@ jobs:
       - name: Build binary
         run: pyinstaller scanner.spec --clean
 
-      - name: Rename binary (Linux/macOS)
+      - name: Rename binary (macOS)
         if: runner.os != 'Windows'
         run: mv dist/falcon-scanner dist/${{ matrix.asset_name }}
 
@@ -53,5 +50,35 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: dist/${{ matrix.asset_name }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-linux:
+    name: Build (linux)
+    runs-on: ubuntu-latest
+    # The binary only runs on glibc >= the build system's, so build on AlmaLinux 8 (glibc 2.28)
+    # to support RHEL/Rocky/Alma 8+, Debian 10+ and Ubuntu 20.04+.
+    container: almalinux:8
+
+    steps:
+      - name: Install Python and build tools
+        run: dnf install -y python3.12 python3.12-pip binutils
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: python3.12 -m pip install -r requirements.txt -r build-requirements.txt
+
+      - name: Build binary
+        run: python3.12 -m PyInstaller scanner.spec --clean
+
+      - name: Rename binary
+        run: mv dist/falcon-scanner dist/falcon-scanner-linux
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/falcon-scanner-linux
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
