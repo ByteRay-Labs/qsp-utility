@@ -1,2 +1,2 @@
-crowdstrike-falconpy
-rich
+crowdstrike-falconpy==1.6.6
+rich==15.0.0

@@ -21,11 +21,11 @@ A command-line tool that submits all files in a folder to [CrowdStrike Falcon Qu
 
 Download the binary for your platform from the [Releases](../../releases) page:
 
-| Platform | File |
-|----------|------|
-| macOS | `falcon-scanner-macos` |
-| Linux | `falcon-scanner-linux` |
-| Windows | `falcon-scanner-windows.exe` |
+| Platform | File | Runs on |
+|----------|------|---------|
+| macOS | `falcon-scanner-macos` | Apple Silicon (M1 and later) |
+| Linux | `falcon-scanner-linux` | x86_64, glibc 2.28+ (RHEL/Rocky/Alma 8+, Debian 10+, Ubuntu 20.04+) |
+| Windows | `falcon-scanner-windows.exe` | x64 |
 
 **macOS / Linux:**
 ```bash
@@ -37,6 +37,34 @@ chmod +x falcon-scanner-macos
 ```
 falcon-scanner-windows.exe
 ```
+
+#### Verifying the download
+
+Each release includes a `SHA256SUMS.txt`. Compare it with the hash of the file you downloaded:
+
+```bash
+# macOS
+shasum -a 256 falcon-scanner-macos
+# Linux
+sha256sum falcon-scanner-linux
+```
+```powershell
+# Windows (PowerShell)
+Get-FileHash falcon-scanner-windows.exe -Algorithm SHA256
+```
+
+If the endpoint is protected by CrowdStrike Falcon and the binary is blocked, this hash is what to allowlist (IOC Management → add the SHA256 with action *Allow*).
+
+#### First-run warnings
+
+The binaries are not code-signed, so the operating system warns before the first run. Verify the hash first (see above), then:
+
+- **macOS** — *"Apple could not verify 'falcon-scanner-macos' is free of malware"*: remove the quarantine flag and run it again:
+  ```bash
+  xattr -d com.apple.quarantine falcon-scanner-macos
+  ```
+  Alternatively, click **Done**, then open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Windows** — *"Windows protected your PC"* (SmartScreen): click **More info → Run anyway**.
 
 ### Run from source
 
