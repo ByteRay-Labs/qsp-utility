@@ -1,28 +1,54 @@
 #!/usr/bin/env python3
 import csv
 import os
-import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import shlex
+import sys
+import threading
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from getpass import getpass
 
 from falconpy import QuickScanPro
 from rich.console import Console
+from rich.markup import escape
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
 from rich.table import Table
 
 MAX_FILE_SIZE_BYTES = 256 * 1024 * 1024  # 256 MB
 POLL_INTERVAL_SECONDS = 3
+RATE_LIMIT_BACKOFF_SECONDS = 10
 POLL_TIMEOUT_SECONDS = 120
+# QSP does not document its failure statuses; these are the plausible terminal ones.
+FAILED_SCAN_STATUSES = {"failed", "failure", "error", "canceled", "cancelled", "aborted", "timeout", "timed_out"}
 
 console = Console()
+
+
+def normalize_folder(raw: str) -> str:
+    """Accept paths pasted or drag-and-dropped into a terminal (quoted, backslash-escaped, ~)."""
+    path = raw.strip()
+    if os.name == "nt":
+        path = path.strip('"')
+    else:
+        try:
+            parts = shlex.split(path)
+        except ValueError:
+            parts = []
+        if len(parts) == 1:
+            path = parts[0]
+    path = os.path.expandvars(os.path.expanduser(path))
+    return os.path.normpath(path) if path else path
 
 
 def prompt_inputs() -> dict:
     console.print("\n[bold cyan]CrowdStrike Quick Scan Pro — Folder Scanner[/bold cyan]\n")
     client_id = input("CrowdStrike Client ID: ").strip()
     client_secret = getpass("CrowdStrike Client Secret: ").strip()
-    folder = input("Folder path to scan: ").strip().rstrip("/")
+    while True:
+        folder = normalize_folder(input("Folder path to scan: "))
+        if folder and os.path.isdir(folder):
+            break
+        console.print(f"[red]Error:[/red] '{escape(folder)}' is not a valid directory.")
     recursive_input = input("Scan subdirectories recursively? [y/N]: ").strip().lower()
     recursive = recursive_input == "y"
     workers_input = input("Max parallel workers [5]: ").strip()
@@ -34,6 +60,20 @@ def prompt_inputs() -> dict:
         "recursive": recursive,
         "workers": workers,
     }
+
+
+def connect(client_id: str, client_secret: str) -> QuickScanPro | None:
+    console.print("\nAuthenticating with CrowdStrike…")
+    try:
+        falcon = QuickScanPro(client_id=client_id, client_secret=client_secret)
+    except Exception as exc:
+        console.print(f"[red]Authentication failed:[/red] {escape(str(exc))}")
+        return None
+    if not falcon.authenticated():
+        reason = falcon.token_fail_reason or f"HTTP {falcon.token_status}"
+        console.print(f"[red]Authentication failed:[/red] {escape(str(reason))}")
+        return None
+    return falcon
 
 
 def collect_files(folder: str, recursive: bool) -> list[str]:
@@ -52,34 +92,53 @@ def collect_files(folder: str, recursive: bool) -> list[str]:
     return sorted(files)
 
 
-def scan_file(falcon: QuickScanPro, file_path: str) -> dict:
-    result = {
+def new_result(file_path: str, verdict: str = "ERROR", reason: str = "") -> dict:
+    return {
         "file_path": file_path,
         "sha256": "",
-        "verdict": "ERROR",
-        "verdict_reason": "",
+        "verdict": verdict,
+        "verdict_reason": reason,
         "scan_id": "",
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
-    size = os.path.getsize(file_path)
-    if size == 0:
-        result["verdict"] = "SKIPPED"
-        result["verdict_reason"] = "Empty file"
-        return result
-    if size > MAX_FILE_SIZE_BYTES:
-        result["verdict"] = "SKIPPED"
-        result["verdict_reason"] = "File exceeds 256 MB limit"
-        return result
+
+def error_message(resp: dict) -> str:
+    errors = (resp.get("body") or {}).get("errors") or []
+    if not errors:
+        return ""
+    err = errors[0]
+    return str(err["message"]) if isinstance(err, dict) and err.get("message") else str(err)
+
+
+def api_error(resp: dict) -> str:
+    message = error_message(resp)
+    return f"HTTP {resp['status_code']}: {message}" if message else f"HTTP {resp['status_code']}"
+
+
+def scan_file(falcon: QuickScanPro, file_path: str, stop_event: threading.Event) -> dict:
+    result = new_result(file_path)
 
     try:
+        size = os.path.getsize(file_path)
+        if size == 0:
+            result["verdict"] = "SKIPPED"
+            result["verdict_reason"] = "Empty file"
+            return result
+        if size > MAX_FILE_SIZE_BYTES:
+            result["verdict"] = "SKIPPED"
+            result["verdict_reason"] = "File exceeds 256 MB limit"
+            return result
+        if stop_event.is_set():
+            result["verdict"] = "CANCELLED"
+            return result
+
         with open(file_path, "rb") as fh:
             file_bytes = fh.read()
 
         upload_resp = falcon.upload_file(file=file_bytes, file_name=os.path.basename(file_path))
         if upload_resp["status_code"] not in (200, 201):
-            errors = upload_resp.get("body", {}).get("errors", [])
-            result["verdict_reason"] = str(errors[0]) if errors else f"HTTP {upload_resp['status_code']}"
+            result["verdict_reason"] = f"Upload failed: {api_error(upload_resp)}"
             return result
 
         sha256 = upload_resp["body"]["resources"][0]["sha256"]
@@ -87,27 +146,49 @@ def scan_file(falcon: QuickScanPro, file_path: str) -> dict:
 
         scan_resp = falcon.launch_scan(sha256=sha256)
         if scan_resp["status_code"] not in (200, 201):
-            errors = scan_resp.get("body", {}).get("errors", [])
-            result["verdict_reason"] = str(errors[0]) if errors else f"HTTP {scan_resp['status_code']}"
+            result["verdict_reason"] = f"Scan launch failed: {api_error(scan_resp)}"
             return result
 
         scan_id = scan_resp["body"]["resources"][0]["id"]
         result["scan_id"] = scan_id
 
-        deadline = time.monotonic() + POLL_TIMEOUT_SECONDS
-        while time.monotonic() < deadline:
+        elapsed = 0
+        last_status = "unknown"
+        while elapsed < POLL_TIMEOUT_SECONDS:
             res_resp = falcon.get_scan_result(ids=scan_id)
-            if res_resp["status_code"] == 200:
-                resource = res_resp["body"]["resources"][0]
-                if resource.get("scan", {}).get("status") == "done":
-                    scan_result = resource.get("result", {})
-                    result["verdict"] = scan_result.get("verdict", "UNKNOWN")
-                    result["verdict_reason"] = scan_result.get("verdict_reason", "")
-                    return result
-            time.sleep(POLL_INTERVAL_SECONDS)
+            status_code = res_resp["status_code"]
+            delay = POLL_INTERVAL_SECONDS
+
+            if status_code == 200:
+                resources = (res_resp.get("body") or {}).get("resources") or []
+                if resources:
+                    resource = resources[0]
+                    scan_info = resource.get("scan") or {}
+                    last_status = str(scan_info.get("status") or resource.get("status") or "unknown").lower()
+                    if last_status == "done":
+                        scan_result = resource.get("result") or {}
+                        result["verdict"] = scan_result.get("verdict", "UNKNOWN")
+                        result["verdict_reason"] = scan_result.get("verdict_reason", "")
+                        return result
+                    if last_status in FAILED_SCAN_STATUSES:
+                        detail = error_message(res_resp)
+                        result["verdict_reason"] = f"Scan {last_status}" + (f": {detail}" if detail else "")
+                        return result
+            elif status_code == 429:
+                delay = RATE_LIMIT_BACKOFF_SECONDS
+            elif status_code != 404 and status_code < 500:
+                # 404 can mean the result isn't available yet; 5xx is transient. Anything else won't recover.
+                result["verdict_reason"] = f"Fetching scan result failed: {api_error(res_resp)}"
+                return result
+
+            if stop_event.wait(delay):
+                result["verdict"] = "CANCELLED"
+                result["verdict_reason"] = "Interrupted while waiting for scan result"
+                return result
+            elapsed += delay
 
         result["verdict"] = "TIMEOUT"
-        result["verdict_reason"] = "Scan did not complete within timeout"
+        result["verdict_reason"] = f"Scan still '{last_status}' after {POLL_TIMEOUT_SECONDS}s"
 
     except Exception as exc:
         result["verdict_reason"] = str(exc)
@@ -153,19 +234,22 @@ def print_summary(results: list[dict]) -> None:
     suspicious = totals.get("SUSPICIOUS", 0)
     errors = totals.get("ERROR", 0) + totals.get("TIMEOUT", 0)
     skipped = totals.get("SKIPPED", 0)
+    cancelled = totals.get("CANCELLED", 0)
 
     console.print(
         f"\n[bold]Summary:[/bold] Scanned: {len(results)} | "
         f"[green]Clean: {clean}[/green] | "
         f"[bold red]Malicious: {malicious}[/bold red] | "
         f"[yellow]Suspicious: {suspicious}[/yellow] | "
-        f"[dim]Skipped: {skipped} | Errors: {errors}[/dim]"
+        f"[dim]Skipped: {skipped} | Errors: {errors}"
+        + (f" | Cancelled: {cancelled}" if cancelled else "")
+        + "[/dim]"
     )
 
 
 def write_csv(results: list[dict]) -> str:
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    filename = f"scan_results_{timestamp}.csv"
+    filename = os.path.abspath(f"scan_results_{timestamp}.csv")
     fieldnames = ["file_path", "sha256", "verdict", "verdict_reason", "scan_id", "timestamp"]
     with open(filename, "w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(fh, fieldnames=fieldnames)
@@ -174,14 +258,54 @@ def write_csv(results: list[dict]) -> str:
     return filename
 
 
+def run_scans(falcon: QuickScanPro, files: list[str], workers: int) -> tuple[list[dict], bool]:
+    results: list[dict] = []
+    stop_event = threading.Event()
+    interrupted = False
+
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+    ) as progress:
+        task = progress.add_task("Scanning files…", total=len(files))
+        executor = ThreadPoolExecutor(max_workers=workers)
+        futures = {executor.submit(scan_file, falcon, f, stop_event): f for f in files}
+        pending = set(futures)
+        try:
+            # Timed waits keep Ctrl+C responsive (an untimed wait can't be interrupted on Windows).
+            while pending:
+                done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+                for future in done:
+                    try:
+                        results.append(future.result())
+                    except Exception as exc:
+                        results.append(new_result(futures[future], reason=str(exc)))
+                    progress.advance(task)
+        except KeyboardInterrupt:
+            interrupted = True
+            stop_event.set()
+            progress.update(task, description="Stopping…")
+        finally:
+            executor.shutdown(wait=not interrupted, cancel_futures=True)
+
+    if interrupted:
+        finished = {r["file_path"] for r in results}
+        results.extend(new_result(f, "CANCELLED", "Scan interrupted") for f in files if f not in finished)
+
+    return results, interrupted
+
+
 def main() -> None:
     cfg = prompt_inputs()
 
-    if not os.path.isdir(cfg["folder"]):
-        console.print(f"[red]Error:[/red] '{cfg['folder']}' is not a valid directory.")
+    falcon = connect(cfg["client_id"], cfg["client_secret"])
+    if falcon is None:
         return
 
-    console.print(f"\nDiscovering files in [bold]{cfg['folder']}[/bold]…")
+    console.print(f"\nDiscovering files in [bold]{escape(cfg['folder'])}[/bold]…")
     files = collect_files(cfg["folder"], cfg["recursive"])
 
     if not files:
@@ -194,24 +318,9 @@ def main() -> None:
         console.print("Scan cancelled.")
         return
 
-    falcon = QuickScanPro(client_id=cfg["client_id"], client_secret=cfg["client_secret"])
-
-    results: list[dict] = []
-
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[progress.description]{task.description}"),
-        BarColumn(),
-        TaskProgressColumn(),
-        console=console,
-    ) as progress:
-        task = progress.add_task("Scanning files…", total=len(files))
-
-        with ThreadPoolExecutor(max_workers=cfg["workers"]) as executor:
-            futures = {executor.submit(scan_file, falcon, f): f for f in files}
-            for future in as_completed(futures):
-                results.append(future.result())
-                progress.advance(task)
+    results, interrupted = run_scans(falcon, files, cfg["workers"])
+    if interrupted:
+        console.print("\n[yellow]Scan interrupted — saving results collected so far.[/yellow]")
 
     results.sort(key=lambda r: r["file_path"])
 
@@ -219,8 +328,37 @@ def main() -> None:
     print_summary(results)
 
     csv_path = write_csv(results)
-    console.print(f"\nResults saved to [bold]{csv_path}[/bold]\n")
+    console.print(f"\nResults saved to [bold]{escape(csv_path)}[/bold]\n")
+
+
+def launched_without_shell() -> bool:
+    """True when the Windows exe was double-clicked, so its console window would close on exit."""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+
+        count = ctypes.windll.kernel32.GetConsoleProcessList((ctypes.c_uint * 8)(), 8)
+    except Exception:
+        return False
+    # A double-clicked program owns its console alone; the PyInstaller one-file bootloader adds one more process.
+    return 0 < count <= (2 if getattr(sys, "frozen", False) else 1)
 
 
 if __name__ == "__main__":
-    main()
+    exit_code = 0
+    try:
+        main()
+    except (KeyboardInterrupt, EOFError):
+        console.print("\nCancelled.")
+        exit_code = 130
+    except Exception:
+        console.print_exception()
+        exit_code = 1
+    finally:
+        if launched_without_shell():
+            try:
+                input("\nPress Enter to exit…")
+            except (EOFError, KeyboardInterrupt):
+                pass
+    sys.exit(exit_code)
