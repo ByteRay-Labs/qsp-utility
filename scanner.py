@@ -4,6 +4,7 @@ import os
 import shlex
 import sys
 import threading
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from getpass import getpass
@@ -21,6 +22,8 @@ POLL_INTERVAL_SECONDS = 3
 RATE_LIMIT_BACKOFF_SECONDS = 10
 POLL_TIMEOUT_SECONDS = 120
 # QSP does not document its failure statuses; these are the plausible terminal ones.
+# Statuses this tool sets itself; any other verdict value comes from Quick Scan Pro.
+TOOL_STATUSES = {"ERROR", "TIMEOUT", "SKIPPED", "CANCELLED", "NO VERDICT"}
 FAILED_SCAN_STATUSES = {"failed", "failure", "error", "canceled", "cancelled", "aborted", "timeout", "timed_out"}
 
 console = Console()
@@ -196,7 +199,7 @@ def scan_file(falcon: QuickScanPro, file_path: str, stop_event: threading.Event,
                     last_status = str(scan_info.get("status") or resource.get("status") or "unknown").lower()
                     if last_status == "done":
                         scan_result = resource.get("result") or {}
-                        result["verdict"] = scan_result.get("verdict", "UNKNOWN")
+                        result["verdict"] = str(scan_result.get("verdict") or "NO VERDICT")
                         result["verdict_reason"] = scan_result.get("verdict_reason", "")
                         return result
                     if last_status in FAILED_SCAN_STATUSES:
@@ -226,54 +229,54 @@ def scan_file(falcon: QuickScanPro, file_path: str, stop_event: threading.Event,
 
 
 def verdict_style(verdict: str) -> str:
-    v = verdict.upper()
-    if v in ("MALICIOUS",):
+    # Colours are a best-effort hint; the verdict text itself is always shown exactly as QSP returned it.
+    if verdict in TOOL_STATUSES:
+        return "dim"
+    v = verdict.lower()
+    if "malicious" in v:
         return "bold red"
-    if v in ("SUSPICIOUS",):
+    if "suspicious" in v:
         return "yellow"
-    if v in ("CLEAN", "NO THREATS FOUND"):
+    if v in ("clean", "no threats found"):
         return "green"
-    return "dim"
+    return ""
 
 
 def print_results_table(results: list[dict]) -> None:
     table = Table(title="Scan Results", show_lines=True)
     table.add_column("File", overflow="fold", max_width=60)
     table.add_column("SHA256", width=16)
-    table.add_column("Verdict", width=14)
+    table.add_column("Verdict", no_wrap=True)
     table.add_column("Reason", overflow="fold")
 
     for r in results:
         sha_short = r["sha256"][:12] + "…" if r["sha256"] else "—"
         style = verdict_style(r["verdict"])
-        table.add_row(r["file_path"], sha_short, r["verdict"], r["verdict_reason"], style=style)
+        table.add_row(
+            escape(r["file_path"]), sha_short, escape(r["verdict"]), escape(str(r["verdict_reason"])), style=style
+        )
 
     console.print()
     console.print(table)
 
 
 def print_summary(results: list[dict]) -> None:
-    totals: dict[str, int] = {}
-    for r in results:
-        key = r["verdict"].upper()
-        totals[key] = totals.get(key, 0) + 1
+    verdicts = Counter(r["verdict"] for r in results if r["verdict"] not in TOOL_STATUSES)
+    statuses = Counter(r["verdict"] for r in results if r["verdict"] in TOOL_STATUSES)
 
-    clean = totals.get("CLEAN", 0) + totals.get("NO THREATS FOUND", 0)
-    malicious = totals.get("MALICIOUS", 0)
-    suspicious = totals.get("SUSPICIOUS", 0)
-    errors = totals.get("ERROR", 0) + totals.get("TIMEOUT", 0)
-    skipped = totals.get("SKIPPED", 0)
-    cancelled = totals.get("CANCELLED", 0)
+    def fmt(counts: Counter) -> str:
+        parts = []
+        for name, count in counts.most_common():
+            style = verdict_style(name)
+            label = f"{escape(name)}: {count}"
+            parts.append(f"[{style}]{label}[/{style}]" if style else label)
+        return " | ".join(parts)
 
-    console.print(
-        f"\n[bold]Summary:[/bold] Scanned: {len(results)} | "
-        f"[green]Clean: {clean}[/green] | "
-        f"[bold red]Malicious: {malicious}[/bold red] | "
-        f"[yellow]Suspicious: {suspicious}[/yellow] | "
-        f"[dim]Skipped: {skipped} | Errors: {errors}"
-        + (f" | Cancelled: {cancelled}" if cancelled else "")
-        + "[/dim]"
-    )
+    console.print(f"\n[bold]Summary:[/bold] {len(results)} file(s)")
+    if verdicts:
+        console.print(f"  Quick Scan Pro verdicts: {fmt(verdicts)}")
+    if statuses:
+        console.print(f"  Not scanned:             {fmt(statuses)}")
 
 
 def write_csv(results: list[dict]) -> str:
