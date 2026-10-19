@@ -13,7 +13,7 @@ A command-line tool that submits all files in a folder to [CrowdStrike Falcon Qu
 
 ## Requirements
 
-- A CrowdStrike API key with the `quick-scan-pro:write` scope
+- A CrowdStrike API key with the `quick-scan-pro:read` and `quick-scan-pro:write` scopes
 
 ## Usage
 
