@@ -15,6 +15,8 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn
 from rich.table import Table
 
 MAX_FILE_SIZE_BYTES = 256 * 1024 * 1024  # 256 MB
+# Each upload holds the file plus the multipart request body in memory (~2x file size).
+MAX_UPLOAD_BYTES_IN_FLIGHT = 512 * 1024 * 1024
 POLL_INTERVAL_SECONDS = 3
 RATE_LIMIT_BACKOFF_SECONDS = 10
 POLL_TIMEOUT_SECONDS = 120
@@ -92,6 +94,29 @@ def collect_files(folder: str, recursive: bool) -> list[str]:
     return sorted(files)
 
 
+class UploadBudget:
+    """Caps the bytes of concurrently uploading files; a file larger than the cap still uploads, alone."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.in_use = 0
+        self.cond = threading.Condition()
+
+    def acquire(self, size: int, stop_event: threading.Event) -> bool:
+        with self.cond:
+            while self.in_use and self.in_use + size > self.limit:
+                if stop_event.is_set():
+                    return False
+                self.cond.wait(0.5)
+            self.in_use += size
+            return True
+
+    def release(self, size: int) -> None:
+        with self.cond:
+            self.in_use -= size
+            self.cond.notify_all()
+
+
 def new_result(file_path: str, verdict: str = "ERROR", reason: str = "") -> dict:
     return {
         "file_path": file_path,
@@ -116,7 +141,7 @@ def api_error(resp: dict) -> str:
     return f"HTTP {resp['status_code']}: {message}" if message else f"HTTP {resp['status_code']}"
 
 
-def scan_file(falcon: QuickScanPro, file_path: str, stop_event: threading.Event) -> dict:
+def scan_file(falcon: QuickScanPro, file_path: str, stop_event: threading.Event, budget: UploadBudget) -> dict:
     result = new_result(file_path)
 
     try:
@@ -129,14 +154,18 @@ def scan_file(falcon: QuickScanPro, file_path: str, stop_event: threading.Event)
             result["verdict"] = "SKIPPED"
             result["verdict_reason"] = "File exceeds 256 MB limit"
             return result
-        if stop_event.is_set():
+        if stop_event.is_set() or not budget.acquire(size, stop_event):
             result["verdict"] = "CANCELLED"
             return result
 
-        with open(file_path, "rb") as fh:
-            file_bytes = fh.read()
-
-        upload_resp = falcon.upload_file(file=file_bytes, file_name=os.path.basename(file_path))
+        try:
+            with open(file_path, "rb") as fh:
+                file_bytes = fh.read()
+            upload_resp = falcon.upload_file(file=file_bytes, file_name=os.path.basename(file_path))
+        finally:
+            # Free the file contents now rather than holding them while polling for the result.
+            file_bytes = None
+            budget.release(size)
         if upload_resp["status_code"] not in (200, 201):
             result["verdict_reason"] = f"Upload failed: {api_error(upload_resp)}"
             return result
@@ -261,6 +290,7 @@ def write_csv(results: list[dict]) -> str:
 def run_scans(falcon: QuickScanPro, files: list[str], workers: int) -> tuple[list[dict], bool]:
     results: list[dict] = []
     stop_event = threading.Event()
+    budget = UploadBudget(MAX_UPLOAD_BYTES_IN_FLIGHT)
     interrupted = False
 
     with Progress(
@@ -272,7 +302,7 @@ def run_scans(falcon: QuickScanPro, files: list[str], workers: int) -> tuple[lis
     ) as progress:
         task = progress.add_task("Scanning files…", total=len(files))
         executor = ThreadPoolExecutor(max_workers=workers)
-        futures = {executor.submit(scan_file, falcon, f, stop_event): f for f in files}
+        futures = {executor.submit(scan_file, falcon, f, stop_event, budget): f for f in files}
         pending = set(futures)
         try:
             # Timed waits keep Ctrl+C responsive (an untimed wait can't be interrupted on Windows).
