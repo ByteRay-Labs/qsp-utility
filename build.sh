@@ -8,4 +8,4 @@ echo "Building standalone binary..."
 pyinstaller scanner.spec --clean
 
 echo ""
-echo "Done! Binary at: dist/falcon-scanner"
+echo "Done! Binary at: dist/qsp-utility"
