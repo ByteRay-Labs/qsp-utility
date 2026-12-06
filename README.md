@@ -4,6 +4,8 @@ A command-line tool by [ByteRay GmbH](https://www.byteray.com) that submits all 
 
 > **Note:** This tool is developed and maintained by ByteRay GmbH. It is not a CrowdStrike product and is not supported by CrowdStrike. It uses the public CrowdStrike Falcon API and requires your own QuickScan Pro license.
 
+![QSP Utility demo — 10× speed](assets/demo.gif)
+
 ## Features
 
 - Interactive prompts, or command-line options for scripted runs
