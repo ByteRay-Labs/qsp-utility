@@ -139,3 +139,13 @@ build.bat
 ```
 
 Requires Python 3.10+ and the packages in `requirements.txt` + `build-requirements.txt`.
+
+## License
+
+Copyright (C) 2026 ByteRay GmbH
+
+QSP Utility is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License, version 3, as published by the Free Software Foundation. It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY. See [LICENSE](LICENSE) for the full text.
+
+In short: you may use, modify and share the tool. If you distribute it or a modified version, you must keep the copyright notice and make your source code available under the same license.
+
+The release binaries bundle [FalconPy](https://github.com/CrowdStrike/falconpy) (Unlicense) and [Rich](https://github.com/Textualize/rich) (MIT).
