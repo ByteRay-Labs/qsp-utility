@@ -47,8 +47,7 @@ def normalize_folder(raw: str) -> str:
 
 def prompt_inputs() -> dict:
     console.print("\n[bold cyan]ByteRay QuickScan Pro Utility[/bold cyan]")
-    console.print("[dim]Folder scanner for CrowdStrike Falcon QuickScan Pro, made by ByteRay GmbH.\n"
-                  "Not an official CrowdStrike product.[/dim]\n")
+    console.print("[dim]Folder scanner for CrowdStrike Falcon QuickScan Pro, made by ByteRay GmbH.[/dim]\n")
     client_id = input("CrowdStrike Client ID: ").strip()
     client_secret = getpass("CrowdStrike Client Secret: ").strip()
     while True:
