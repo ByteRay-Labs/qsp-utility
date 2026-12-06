@@ -1,6 +1,8 @@
-# QSP Utility — CrowdStrike Quick Scan Pro Folder Scanner
+# ByteRay QuickScan Pro Utility
 
-A command-line tool that submits all files in a folder to [CrowdStrike Falcon Quick Scan Pro](https://www.falconpy.io/Service-Collections/Quick-Scan-Pro.html) for malware analysis. Supports recursive scanning, parallel uploads, and outputs results to both the terminal and a CSV file.
+A command-line tool by [ByteRay GmbH](https://www.byteray.com) that submits all files in a folder to [CrowdStrike Falcon QuickScan Pro](https://www.falconpy.io/Service-Collections/Quick-Scan-Pro.html) for malware analysis. Supports recursive scanning, parallel uploads, and outputs results to both the terminal and a CSV file.
+
+> **Note:** This tool is developed and maintained by ByteRay GmbH. It is not a CrowdStrike product and is not supported by CrowdStrike. It uses the public CrowdStrike Falcon API and requires your own QuickScan Pro license.
 
 ## Features
 
