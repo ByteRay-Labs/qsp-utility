@@ -16,11 +16,11 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            artifact_name: falcon-scanner
-            asset_name: falcon-scanner-macos
+            artifact_name: qsp-utility
+            asset_name: qsp-utility-macos
           - os: windows-latest
-            artifact_name: falcon-scanner.exe
-            asset_name: falcon-scanner-windows.exe
+            artifact_name: qsp-utility.exe
+            asset_name: qsp-utility-windows.exe
 
     steps:
       - name: Checkout
@@ -39,11 +39,11 @@ jobs:
 
       - name: Rename binary (macOS)
         if: runner.os != 'Windows'
-        run: mv dist/falcon-scanner dist/${{ matrix.asset_name }}
+        run: mv dist/qsp-utility dist/${{ matrix.asset_name }}
 
       - name: Rename binary (Windows)
         if: runner.os == 'Windows'
-        run: Rename-Item dist\falcon-scanner.exe ${{ matrix.asset_name }}
+        run: Rename-Item dist\qsp-utility.exe ${{ matrix.asset_name }}
         shell: pwsh
 
       - name: Upload release asset
@@ -74,12 +74,12 @@ jobs:
         run: python3.12 -m PyInstaller scanner.spec --clean
 
       - name: Rename binary
-        run: mv dist/falcon-scanner dist/falcon-scanner-linux
+        run: mv dist/qsp-utility dist/qsp-utility-linux
 
       - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/falcon-scanner-linux
+          files: dist/qsp-utility-linux
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -91,14 +91,14 @@ jobs:
     steps:
       # Hash the files as published on the release, so the checksums match exactly what users download.
       - name: Download release binaries
-        run: gh release download "${{ github.event.release.tag_name }}" --repo "${{ github.repository }}" --pattern "falcon-scanner-*" --dir dist
+        run: gh release download "${{ github.event.release.tag_name }}" --repo "${{ github.repository }}" --pattern "qsp-utility-*" --dir dist
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist
         run: |
-          sha256sum falcon-scanner-* > SHA256SUMS.txt
+          sha256sum qsp-utility-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Upload checksums

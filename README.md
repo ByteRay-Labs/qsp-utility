@@ -1,4 +1,4 @@
-# CrowdStrike Quick Scan Pro — Folder Scanner
+# QSP Utility — CrowdStrike Quick Scan Pro Folder Scanner
 
 A command-line tool that submits all files in a folder to [CrowdStrike Falcon Quick Scan Pro](https://www.falconpy.io/Service-Collections/Quick-Scan-Pro.html) for malware analysis. Supports recursive scanning, parallel uploads, and outputs results to both the terminal and a CSV file.
 
@@ -23,19 +23,21 @@ Download the binary for your platform from the [Releases](../../releases) page:
 
 | Platform | File | Runs on |
 |----------|------|---------|
-| macOS | `falcon-scanner-macos` | Apple Silicon (M1 and later) |
-| Linux | `falcon-scanner-linux` | x86_64, glibc 2.28+ (RHEL/Rocky/Alma 8+, Debian 10+, Ubuntu 20.04+) |
-| Windows | `falcon-scanner-windows.exe` | x64 |
+| macOS | `qsp-utility-macos` | Apple Silicon (M1 and later) |
+| Linux | `qsp-utility-linux` | x86_64, glibc 2.28+ (RHEL/Rocky/Alma 8+, Debian 10+, Ubuntu 20.04+) |
+| Windows | `qsp-utility-windows.exe` | x64 |
+
+Releases up to v1.1.0 ship the same binaries under the old name `falcon-scanner-*`.
 
 **macOS / Linux:**
 ```bash
-chmod +x falcon-scanner-macos
-./falcon-scanner-macos
+chmod +x qsp-utility-macos
+./qsp-utility-macos
 ```
 
 **Windows:**
 ```
-falcon-scanner-windows.exe
+qsp-utility-windows.exe
 ```
 
 #### Verifying the download
@@ -44,13 +46,13 @@ Each release includes a `SHA256SUMS.txt`. Compare it with the hash of the file y
 
 ```bash
 # macOS
-shasum -a 256 falcon-scanner-macos
+shasum -a 256 qsp-utility-macos
 # Linux
-sha256sum falcon-scanner-linux
+sha256sum qsp-utility-linux
 ```
 ```powershell
 # Windows (PowerShell)
-Get-FileHash falcon-scanner-windows.exe -Algorithm SHA256
+Get-FileHash qsp-utility-windows.exe -Algorithm SHA256
 ```
 
 If the endpoint is protected by CrowdStrike Falcon and the binary is blocked, this hash is what to allowlist (IOC Management → add the SHA256 with action *Allow*).
@@ -59,9 +61,9 @@ If the endpoint is protected by CrowdStrike Falcon and the binary is blocked, th
 
 The binaries are not code-signed, so the operating system warns before the first run. Verify the hash first (see above), then:
 
-- **macOS** — *"Apple could not verify 'falcon-scanner-macos' is free of malware"*: remove the quarantine flag and run it again:
+- **macOS** — *"Apple could not verify 'qsp-utility-macos' is free of malware"*: remove the quarantine flag and run it again:
   ```bash
-  xattr -d com.apple.quarantine falcon-scanner-macos
+  xattr -d com.apple.quarantine qsp-utility-macos
   ```
   Alternatively, click **Done**, then open **System Settings → Privacy & Security** and click **Open Anyway**.
 - **Windows** — *"Windows protected your PC"* (SmartScreen): click **More info → Run anyway**.
@@ -87,13 +89,13 @@ After confirming the file count, scanning begins. Results are printed as a table
 **macOS / Linux:**
 ```bash
 bash build.sh
-# Output: dist/falcon-scanner
+# Output: dist/qsp-utility
 ```
 
 **Windows:**
 ```
 build.bat
-# Output: dist\falcon-scanner.exe
+# Output: dist\qsp-utility.exe
 ```
 
 Requires Python 3.10+ and the packages in `requirements.txt` + `build-requirements.txt`.

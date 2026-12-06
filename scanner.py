@@ -46,7 +46,7 @@ def normalize_folder(raw: str) -> str:
 
 
 def prompt_inputs() -> dict:
-    console.print("\n[bold cyan]CrowdStrike Quick Scan Pro — Folder Scanner[/bold cyan]\n")
+    console.print("\n[bold cyan]QSP Utility — CrowdStrike Quick Scan Pro Folder Scanner[/bold cyan]\n")
     client_id = input("CrowdStrike Client ID: ").strip()
     client_secret = getpass("CrowdStrike Client Secret: ").strip()
     while True:
